@@ -3,30 +3,33 @@
 
 # yaml-language-server: $schema=https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/github-workflow.json
 ---
-name: Test Release
+name: Lint
 
 on:
+  push:
+    branches:
+    - main
   pull_request:
 
 jobs:
-  goreleaser:
-    name: Goreleaser
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
+
+    env:
+      CGO_ENABLED: "0"
+
     steps:
     - name: Checkout
-      uses: actions/checkout@v5
-      with:
-        fetch-depth: 0
+      uses: https://code.forgejo.org/actions/checkout@v5
 
-    - name: Fetch tags
-      run: git fetch --force --tags
-
-    - uses: actions/setup-go@v6
+    - name: Set up Go
+      uses: https://code.forgejo.org/actions/setup-go@v6
       with:
         go-version-file: go.mod
         check-latest: true
 
-    - uses: goreleaser/goreleaser-action@v6
+    - name: golangci-lint
+      uses: golangci/golangci-lint-action@v8
       with:
-        version: latest
-        args: release --clean --snapshot
+        version: v2.1.6
