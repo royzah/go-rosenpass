@@ -20,7 +20,7 @@ var (
 	genManOpts = doc.GenManTreeOptions{
 		CommandSeparator: "-",
 		Header: &doc.GenManHeader{
-			Source: "https://github.com/cunicu/go-rosenpass",
+			Source: "https://codeberg.org/cunicu/go-rosenpass",
 		},
 	}
 

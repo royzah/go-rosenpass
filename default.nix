@@ -24,7 +24,7 @@ buildGoModule {
 
   meta = {
     description = "A port of Rosenpass post-quantum key-exchange protocol to Go.";
-    homepage = "https://github.com/cunicu/go-rosenpass";
+    homepage = "https://codeberg.org/cunicu/go-rosenpass";
     license = lib.licenses.asl20;
     maintainers = with lib.maintainers; [ stv0g ];
   };
