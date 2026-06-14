@@ -39,7 +39,7 @@ func (hs *responderHandshake) handleInitHello(h *initHello) error {
 	}
 
 	var ok bool
-	if hs.peer, ok = hs.server.peers[pid(pidi)]; !ok {
+	if hs.peer, ok = hs.server.getPeer(pid(pidi)); !ok {
 		return fmt.Errorf("failed to lookup peer %s (IHR6): %w", pid(pidi), errPeerNotFound)
 	}
 
@@ -232,7 +232,7 @@ func (hs *responderHandshake) loadBiscuit(sb sealedBiscuit) (biscuitNo, error) {
 
 		// Find the peer and apply retransmission protection
 		var ok bool
-		if hs.peer, ok = hs.server.peers[b.pidi]; !ok {
+		if hs.peer, ok = hs.server.getPeer(b.pidi); !ok {
 			return biscuitNo{}, errPeerNotFound
 		}
 

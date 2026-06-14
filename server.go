@@ -23,6 +23,7 @@ type Server struct {
 	biscuitLock   sync.RWMutex // Protects biscuitCtr and biscuitKeys
 
 	peers          map[pid]*peer               // A lookup table mapping the peer ID to the internal peer structure
+	peersLock      sync.RWMutex                // Protects peers
 	handshakes     map[sid]*initiatorHandshake // A lookup table mapping the session ID to the ongoing initiator handshake or live session
 	handshakesLock sync.RWMutex                // Protects handshakes
 
@@ -97,7 +98,9 @@ func NewServer(cfg Config) (*Server, error) {
 
 		s.logger.Debug("Added peer", "pid", p.PID())
 
+		s.peersLock.Lock()
 		s.peers[p.PID()] = p
+		s.peersLock.Unlock()
 	}
 
 	for _, recvFnc := range recvFncs {
@@ -122,7 +125,14 @@ func (s *Server) Close() error {
 		}
 	}
 
+	s.peersLock.RLock()
+	pids := make([]pid, 0, len(s.peers))
 	for pid := range s.peers {
+		pids = append(pids, pid)
+	}
+	s.peersLock.RUnlock()
+
+	for _, pid := range pids {
 		if err := s.RemovePeer(pid); err != nil {
 			return err
 		}
@@ -132,7 +142,14 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) Run() error {
+	s.peersLock.RLock()
+	peers := make([]*peer, 0, len(s.peers))
 	for _, p := range s.peers {
+		peers = append(peers, p)
+	}
+	s.peersLock.RUnlock()
+
+	for _, p := range peers {
 		s.initiateHandshake(p)
 	}
 
@@ -146,7 +163,10 @@ func (s *Server) AddPeer(pCfg PeerConfig) (PeerID, error) { //nolint:revive
 	}
 
 	pid := p.PID()
+
+	s.peersLock.Lock()
 	s.peers[pid] = p
+	s.peersLock.Unlock()
 
 	s.initiateHandshake(p)
 
@@ -156,6 +176,10 @@ func (s *Server) AddPeer(pCfg PeerConfig) (PeerID, error) { //nolint:revive
 }
 
 func (s *Server) RemovePeer(pid pid) error {
+	// Lock order: peersLock before handshakesLock.
+	s.peersLock.Lock()
+	defer s.peersLock.Unlock()
+
 	peer, ok := s.peers[pid]
 	if !ok {
 		return errors.New("peer does not exist")
@@ -269,7 +293,7 @@ func (s *Server) handle(pl payload, from Endpoint) (err error) {
 			return err
 		}
 
-		hs.txTimer.Stop()
+		hs.stopRetransmit()
 
 		if err = hs.sendInitConf(); err != nil {
 			return err
@@ -309,7 +333,7 @@ func (s *Server) handle(pl payload, from Endpoint) (err error) {
 		}
 
 		hs.nextMsg = msgTypeData
-		hs.txTimer.Stop()
+		hs.stopRetransmit()
 		hs.expiryTimer.Stop()
 
 		s.removeHandshake(hs)
@@ -320,6 +344,14 @@ func (s *Server) handle(pl payload, from Endpoint) (err error) {
 	}
 
 	return nil
+}
+
+func (s *Server) getPeer(pid pid) (*peer, bool) {
+	s.peersLock.RLock()
+	p, ok := s.peers[pid]
+	s.peersLock.RUnlock()
+
+	return p, ok
 }
 
 func (s *Server) getHandshake(sid sid) (*initiatorHandshake, bool) {
@@ -350,6 +382,8 @@ func (s *Server) initiateHandshake(p *peer) {
 			p.logger.Error("Failed to initiate handshake for peer", slog.Any("error", err))
 		}
 	} else {
+		hs.gen = p.nextGen()
+
 		hs.expiryTimer = time.AfterFunc(RejectAfterTime, func() {
 			s.expireHandshake(hs)
 		})
@@ -359,6 +393,12 @@ func (s *Server) initiateHandshake(p *peer) {
 }
 
 func (s *Server) completeHandshake(hs *handshake, ep Endpoint, rekeyAfter time.Duration) {
+	// Assign responder handshakes a gen so they supersede older ones.
+	if hs.gen == 0 {
+		hs.gen = hs.peer.nextGen()
+	}
+	hs.peer.markLive(hs.gen)
+
 	hs.peer.logger.Debug("Exchanged key with peer")
 
 	if hs.peer.endpoint == nil || !hs.peer.endpoint.Equal(ep) {
@@ -386,9 +426,17 @@ func (s *Server) completeHandshake(hs *handshake, ep Endpoint, rekeyAfter time.D
 }
 
 func (s *Server) expireHandshake(hs *initiatorHandshake) {
-	hs.peer.logger.Debug("Erasing outdated key from peer")
-
 	s.removeHandshake(hs)
+
+	// Skip if a newer handshake already installed a key.
+	if hs.peer.superseded(hs.gen) {
+		hs.peer.logger.Debug("Skipping expiry of superseded handshake", slog.Uint64("gen", hs.gen))
+		return
+	}
+
+	hs.peer.markLive(hs.gen)
+
+	hs.peer.logger.Debug("Erasing outdated key from peer")
 
 	for _, h := range s.handlers {
 		if h, ok := h.(HandshakeExpiredHandler); ok {
