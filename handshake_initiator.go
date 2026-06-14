@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"sync"
 	"time"
 )
 
@@ -20,9 +21,12 @@ type initiatorHandshake struct {
 
 	eski esk // The initiator’s ephemeral secret key
 
-	expiryTimer  *time.Timer
+	expiryTimer *time.Timer
+
+	txLock       sync.Mutex // Protects txTimer, txRetryCount, txStopped
 	txTimer      *time.Timer
 	txRetryCount uint
+	txStopped    bool
 
 	biscuit sealedBiscuit
 }
@@ -186,14 +190,22 @@ func (hs *initiatorHandshake) retransmitDelay() time.Duration {
 	return time.Duration(after*1e6) * time.Microsecond
 }
 
+// Caller must hold txLock.
 func (hs *initiatorHandshake) scheduleRetransmission(pl payload) {
 	hs.txTimer = time.AfterFunc(hs.retransmitDelay(), func() {
+		hs.txLock.Lock()
+		if hs.txStopped {
+			hs.txLock.Unlock()
+			return
+		}
+
 		hs.txRetryCount++
 
 		switch pl.(type) {
 		case *initHello, *initConf: // Only InitHello and InitConf messages are retransmitted
 			hs.scheduleRetransmission(pl)
 		}
+		hs.txLock.Unlock()
 
 		if err := hs.server.conn.Send(pl, hs.peer.spkt, hs.peer.endpoint); err != nil {
 			hs.peer.logger.Error("Failed to send", slog.Any("error", err))
@@ -201,9 +213,21 @@ func (hs *initiatorHandshake) scheduleRetransmission(pl payload) {
 	})
 }
 
+func (hs *initiatorHandshake) stopRetransmit() {
+	hs.txLock.Lock()
+	hs.txStopped = true
+	if hs.txTimer != nil {
+		hs.txTimer.Stop()
+	}
+	hs.txLock.Unlock()
+}
+
 func (hs *initiatorHandshake) send(pl payload) error {
+	hs.txLock.Lock()
 	hs.txRetryCount = 0
+	hs.txStopped = false
 	hs.scheduleRetransmission(pl)
+	hs.txLock.Unlock()
 
 	return hs.handshake.send(pl, hs.peer.endpoint)
 }

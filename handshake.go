@@ -24,6 +24,8 @@ type handshake struct {
 	peer   *peer
 	server *Server
 
+	gen uint64 // Per-peer generation
+
 	sidi sid // Initiator session ID
 	sidr sid // Responder session ID
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -40,7 +41,36 @@ type peer struct {
 
 	biscuitUsed biscuitNo // The biscuit_no from the last biscuit accepted for the peer as part of InitConf processing
 
+	genMu   sync.Mutex // Protects genCtr and liveGen
+	genCtr  uint64     // Monotonic handshake counter
+	liveGen uint64     // Generation of the installed key
+
 	logger *slog.Logger
+}
+
+func (p *peer) nextGen() uint64 {
+	p.genMu.Lock()
+	defer p.genMu.Unlock()
+
+	p.genCtr++
+
+	return p.genCtr
+}
+
+func (p *peer) markLive(gen uint64) {
+	p.genMu.Lock()
+	defer p.genMu.Unlock()
+
+	if gen > p.liveGen {
+		p.liveGen = gen
+	}
+}
+
+func (p *peer) superseded(gen uint64) bool {
+	p.genMu.Lock()
+	defer p.genMu.Unlock()
+
+	return p.liveGen >= gen
 }
 
 func (s *Server) newPeer(cfg PeerConfig) (*peer, error) {
